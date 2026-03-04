@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(source:*)",
+      "Bash(python3 -c \"\nimport scipy.io\nimport numpy as np\n\nev = scipy.io.loadmat\\(''/vol/cortex/cd4/pesaranlab/Bowser_Behavior_AlexRig/260216/001/rec001.Events.mat''\\)\nE = ev[''Events''][0,0]\nfields = E.dtype.names\n\n# Check key fields\nfor f in [''Trial'',''Success'',''PyTaskType'',''Go'',''SaccStart'',''SaccStop'',''ReachStart'',''ReachStop'',''EyeTargetLocation'',''HandTargetLocation'']:\n    v = E[f]\n    print\\(f''{f}: shape={v.shape}, dtype={v.dtype}''\\)\n    if v.size > 0:\n        arr = np.array\\(v\\).squeeze\\(\\)\n        print\\(f''  values[:5]={arr.flat[:5] if arr.ndim <= 2 else arr[:2]}''\\)\n\")",
+      "Bash(python3:*)"
+    ]
+  }
+}

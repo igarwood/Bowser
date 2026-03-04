@@ -1,0 +1,423 @@
+
+function procSaccade(day,rec)
+
+global MONKEYDIR experiment
+
+if ~exist('rec', 'var') || isempty(rec)
+    rec = dayrecs(day);
+end
+recs = parseRecInput(rec);
+nR  = length(recs);
+
+recordings_excel_file = fullfile(MONKEYDIR, 'excel', ...
+    'valid_recordings.xlsx');
+
+selection_filters = containers.Map();
+selection_filters('Day') = day;
+all_records = excel_table_to_struct_array(recordings_excel_file);
+
+[b,g] = sgolay(floor(5*1e3./1e3),floor(51*1e3./1e3));
+FS=1e3;
+% figa = figure;
+% tiledlayout(10,10,'TileSpacing','compact')
+% subplot_ind = 0;
+for iR = 1:nR
+    
+    day_dir = fullfile(MONKEYDIR, day);
+    rec_dir = fullfile(day_dir, recs{iR});
+    rec_pref = fullfile(rec_dir, sprintf('rec%s', recs{iR}));
+    
+    experiment = loadExperiment(day,recs{iR});
+    
+    selection_filters('Rec') = recs{iR};
+    record = select_entries_by_field(all_records, selection_filters);
+    
+    if isempty(record)
+        fprintf([ num2str(recs{iR}) '  this recording is not listed in valid_recordings.xlsx\n']);
+        continue;
+    end
+    
+    rec_pref
+    fileEvents=fullfile(rec_dir,(['rec' num2str(recs{iR}) '.Events.mat']));
+    Events=load(fileEvents);
+    Events=Events.Events;
+    
+    %SaccadeTrialNums = Events.Trial(Events.Success & Events.Saccade);
+    SaccadeTrialNums = Events.Trial(Events.Saccade==1);
+    if ~isempty(SaccadeTrialNums)
+        
+        for iSaccadeTrial = 1:length(SaccadeTrialNums)
+            thistrial = SaccadeTrialNums(iSaccadeTrial);
+            iSaccadeTrial
+            if ~isnan(Events.Go(thistrial))
+
+                if strcmp(Events.PyTaskType(thistrial),'simple_touch_task')
+                    Events.SaccStart(thistrial)=nan;
+                    Events.SaccStop(thistrial)=nan;
+                    Events.Sacc2Start(thistrial) = nan;
+                    Events.Sacc2Stop(thistrial) = nan;
+                    
+                else
+                    %% first target
+                    
+                    targaqtime = Events.TargAq(thistrial)-Events.Go(thistrial); % target AqTime in PyTaskCtrl includes hold time as well
+                    
+                    if isnan(targaqtime)
+                        targaqtime=0;
+                    end
+                    if targaqtime<0
+                       targaqtime = abs(targaqtime)+110;
+                    end
+                    
+                    E = loadlpeye(rec_pref,Events,thistrial,'Go',[-70,targaqtime+100]);
+                    vel = calcEyeVelocity_v2(E,g);
+    
+                    [pks,locs,w] = findpeaks(vel);
+                    if isempty(pks)
+                        [max_vel,sacc_loc]=max(vel);
+                        sacc_width = 20;
+                        start_ind = sacc_loc-sacc_width/2;
+                        end_ind = sacc_loc+sacc_width/2;
+                    else
+                        [max_vel,max_peak_ind] = max(pks);
+                        vel_thresh = 0.1;
+                        sacc_loc = locs(max_peak_ind);
+                        sacc_width = w(max_peak_ind);
+                        vel_before = vel(sacc_loc:-1:1);
+                        vel_after = vel(sacc_loc:end);
+                        start_ind = sacc_loc-...
+                            find(vel_before<(max_vel*vel_thresh),1,'first');
+                        end_ind = sacc_loc+...
+                            find(vel_after<(max_vel*vel_thresh),1,'first');
+
+                        if isempty(start_ind)
+                            start_ind = sacc_loc-sacc_width/2;
+                        end
+                        if isempty(end_ind)
+                            end_ind = sacc_loc+sacc_width/2;
+                        end
+    
+                    end
+    
+                    
+    
+    
+                    if max_vel < 70 || isempty(pks)
+                        disp('No large velocity detection')
+                        % figure
+                        % plot((E(1,:)-min(E(1,:)))/(max(E(1,:))-min(E(1,:))))
+                        % hold on
+                        % plot((E(2,:)-min(E(2,:)))/(max(E(2,:))-min(E(2,:))))
+                        % plot((vel-min(vel))/(max(vel)-min(vel)))
+                        % yl = ylim;
+                        % plot(ones(2,1)*(start_ind),yl,'k')
+                        % plot(ones(2,1)*(end_ind),yl,'k')
+                        % ylabel('Eye position/velocity')
+                        % xlabel('Samples')
+                        % title(['Error detecting saccade 1 on ',day, ' rec ',rec,...
+                        %     ' trial ',num2str(thistrial)])
+                        % legend('Eye_x','Eye_y','velocity')
+    
+                        start_ind = nan;
+                        end_ind = nan;
+    
+                    end
+    
+                    Events.SaccStart(thistrial)=start_ind+Events.Go(thistrial)-70;
+                    Events.SaccStop(thistrial)=end_ind+Events.Go(thistrial)-70;
+    
+                    eye_loc_ind = min([length(E),round(end_ind)]);
+                    if ~isnan(eye_loc_ind)
+                        Events.EyeTargetLocation(thistrial,1)=E(1,eye_loc_ind); % arbitrary, from legacy
+                        Events.EyeTargetLocation(thistrial,2)=E(2,eye_loc_ind);
+                    else
+                        Events.EyeTargetLocation(thistrial,:)=nan;
+                    end
+    
+    
+                    % Legacy:
+    
+                    % t = find(vel > 70);
+                    % 
+                    % [~,sac] = max(vel(1:min([min(t)+50,length(vel)]))); % maximum velocity
+                    % 
+                    % % index until peak index
+                    % tmpInd= [max([1,sac-100]):sac];
+                    % a = find(vel(tmpInd) <= 30,1,'last');
+                    % 
+                    % if isempty(a) && ~isnan(vel(tmpInd(1)))
+                    %     disp('No large velocity detection')
+                    %     a = find(vel(tmpInd) > 20,1,'first');
+                    %     Events.SaccStart(thistrial) = tmpInd(a) + Events.Go(thistrial) - 70;
+                    % 
+                    %     if Events.SaccStart(thistrial) < Events.Go(thistrial)
+                    % 
+                    %         Events.SaccStart(thistrial) = Events.Go(thistrial);
+                    %     end
+                    % 
+                    % elseif ~isempty(a)
+                    %     Events.SaccStart(thistrial) = tmpInd(a) + Events.Go(thistrial) - 70;
+                    % else
+                    %     Events.SaccStart(thistrial) = Events.Go(thistrial);
+                    % end
+                    % 
+                    % SRT = (Events.SaccStart(thistrial) - Events.Go(thistrial))
+                    % 
+                    % %Sacc Stop---------------------------------------------------------
+                    % tmp=sac:min([length(vel),sac+50]);
+                    % a = vel(sac:min([length(vel),sac+50])); %velocity after peak Vel
+                    % 
+                    % if ~isempty(a)
+                    %     if find(a<20)
+                    %         Events.SaccStop(thistrial) =  Events.Go(thistrial) - 70 + sac + find(a<25,1,'first') ;
+                    %     else
+                    %         Events.SaccStop(thistrial) = Events.Go(thistrial) -70  + sac;
+                    %     end
+                    % end
+                    
+                    % ind_saccStart=round((Events.SaccStart(thistrial)- Events.Go(thistrial) +70));
+                    % ind_saccStop=round(Events.SaccStop(thistrial)- Events.Go(thistrial) + 70);
+                    % 
+                    % Events.EyeTargetLocation(thistrial,1)=E(1,sacc_loc+70);
+                    % Events.EyeTargetLocation(thistrial,2)=E(2,sacc_loc+70);
+                    
+                    %display
+    %                 clf
+    %                 
+                    % subplot(2,2,1);
+                    % plot(E');            hold on;
+                    % plot((ind_saccStart),E(1,ind_saccStart),'rx','MarkerSize',12,'linewidth',2);
+                    % hold on;
+                    % plot((ind_saccStart),E(2,ind_saccStart),'rx','MarkerSize',12,'linewidth',2);
+                    % 
+                    % plot((ind_saccStop),E(1,ind_saccStop),'kx','MarkerSize',12,'linewidth',2);
+                    % hold on;
+                    % plot((ind_saccStop),E(2,ind_saccStop),'kx','MarkerSize',12,'linewidth',2);
+                    % 
+                    % subplot(2,2,2)
+                    % 
+                    % plot(vel');            hold on;
+                    % plot(ind_saccStart,vel(1,ind_saccStart),'rx','MarkerSize',12,'linewidth',2);
+                    % plot(ind_saccStop,vel(1,ind_saccStop),'kx','MarkerSize',12,'linewidth',2);
+                    % pause
+    
+                    %% targ2
+                    targ2aqtime = Events.Targ2Aq(thistrial)-Events.Targ2On(thistrial);
+                    
+                    if ~isnan (Events.Targ2Aq(thistrial)) &&  targ2aqtime>0
+                        if strcmp(Events.PyTaskType(thistrial),...
+                                'gaze_anchoring')||...
+                                strcmp(Events.PyTaskType(thistrial),...
+                                'gaze_anchoring_fast')
+                            %Events.GASuccess = Events.Success;
+                        end
+                        
+                        SaccStart = Events.SaccStart(thistrial);
+                        if isnan(SaccStart)
+                            SaccStart = -50; % accept any Sacc2Start if SaccStart is missing
+                        end
+                        Sacc2Start = SaccStart;
+                        t_offset = 0;
+                        used_t_offset = t_offset;
+                        while (Sacc2Start - SaccStart)<50 % saccades must be at least 50 ms apart
+                        
+                            E_2 = loadlpeye(rec_pref,Events,thistrial,'Targ2On',[1+t_offset,targ2aqtime+100+t_offset]);
+                            E_2(1,isnan(E_2(1,:)))=0;
+                            E_2(2,isnan(E_2(2,:)))=0;
+        
+                            vel_2 = calcEyeVelocity_v2(E_2,g);
+                            [pks,locs,w] = findpeaks(vel_2);
+                            if isempty(pks)
+                                [max_vel,sacc_loc]=max(vel_2);
+                                sacc_width = 20;
+                                start_ind = sacc_loc-sacc_width/2;
+                                end_ind = sacc_loc+sacc_width/2;
+                            else
+                                [max_vel,max_peak_ind] = max(pks);
+                                vel_thresh = 0.1;
+                                sacc_loc = locs(max_peak_ind);
+                                sacc_width = w(max_peak_ind);
+                                vel_before = vel_2(sacc_loc:-1:1);
+                                vel_after = vel_2(sacc_loc:end);
+                                start_ind = sacc_loc-...
+                                    find(vel_before<(max_vel*vel_thresh),1,'first');
+                                end_ind = sacc_loc+...
+                                    find(vel_after<(max_vel*vel_thresh),1,'first');
+        
+                                if isempty(start_ind)
+                                    start_ind = sacc_loc-sacc_width/2;
+                                end
+                                if isempty(end_ind)
+                                    end_ind = sacc_loc+sacc_width/2;
+                                end
+                            end
+            
+                            if max_vel < 70 
+                                 disp('No large velocity detection')
+                                % figure
+                                % plot((E_2(1,:)-min(E_2(1,:)))/(max(E_2(1,:))-min(E_2(1,:))))
+                                % hold on
+                                % plot((E_2(2,:)-min(E_2(2,:)))/(max(E_2(2,:))-min(E_2(2,:))))
+                                % plot((vel_2-min(vel_2))/(max(vel_2)-min(vel_2)))
+                                % yl = ylim;
+                                % plot(ones(2,1)*(start_ind),yl,'k')
+                                % plot(ones(2,1)*(end_ind),yl,'k')
+                                % ylabel('Eye position/velocity')
+                                % xlabel('Samples')
+                                % title(['Error detecting saccade 2 on ',day, ' rec ',rec,...
+                                %     ' trial ',num2str(thistrial)])
+                                % legend('Eye_x','Eye_y','velocity')
+                                start_ind = nan;
+                                end_ind = nan;
+            
+                            end
+        
+                            Sacc2Start = start_ind+Events.Targ2On(thistrial)+t_offset;
+                            if isnan(Sacc2Start)
+                                Sacc2Start = SaccStart+51; % break out of while loop if no sacc2 detected
+                            end
+                            used_t_offset = t_offset;
+                            t_offset = t_offset+10;
+                        end
+                        Events.Sacc2Start(thistrial)=start_ind+Events.Targ2On(thistrial)+used_t_offset;
+                        Events.Sacc2Stop(thistrial)=end_ind+Events.Targ2On(thistrial)+used_t_offset;
+    
+                        eye_loc_ind = min([length(E_2),round(end_ind)]);
+                        if ~isnan(eye_loc_ind)
+                            Events.EyeTarg2Location(thistrial,1)=E_2(1,eye_loc_ind); % arbitrary, from legacy
+                            Events.EyeTarg2Location(thistrial,2)=E_2(2,eye_loc_ind);
+                        else
+                            Events.EyeTarg2Location(thistrial,:)=nan;
+                        end
+    
+    
+                        % Legacy:
+    
+    %                     if ~any(any(isnan(E_2)))
+    %                     vel_2 = calcEyeVelocity_v2(E_2,g);
+    % 
+    %                     targ2_ind = targ2aqtime*FS/1e3; % in FS is samples/sec, targ2aq time is in ms
+    % 
+    %                     [~,t_2] = findpeaks(vel_2,'MinPeakHeight',200);
+    %                     if length(t_2)>1
+    %                         [~,peak_ind] = min(abs(t_2-targ2_ind)); % find saccade closest to targaq
+    %                         sac_2 = t_2(peak_ind);
+    %                         %Events.GASuccess(thistrial) = 0; % do not consider trials with a correctional saccade to be correct in GA task.
+    %                     elseif length(t_2)==1
+    %                         sac_2 = t_2;
+    %                     else
+    %                         [~,sac_2] = max(vel_2);
+    %                         %Events.GASuccess(thistrial) = 0; % GA success trials must have a saccade
+    %                     end
+    % 
+    %                     %t_2 = find(vel_2 > 200);
+    % 
+    %                     %[~,sac_2] = max(vel_2(1:min([min(t_2)+50,length(vel_2)]))); % index of maximum velocity of first saccade w/ velocity > 200
+    % 
+    %                     % index until peak index
+    %                     tmpInd_2= [max([1,sac_2-100]):sac_2];
+    %                     a_2 = find(vel_2(tmpInd_2) <= 15,1,'last');
+    % 
+    %                     if isempty(a_2)
+    %                         disp('No large velocity detection')
+    %                         a_2 = find(vel_2(tmpInd_2) > 30,1,'first');
+    %                         if isempty(a_2)
+    %                             a_2 = find(vel_2(tmpInd_2) > 10,1,'first');
+    %                         end
+    %                         try
+    %                         Events.Sacc2Start(thistrial) = tmpInd_2(a_2) + Events.Targ2On(thistrial);
+    %                         catch
+    %                             bug=1;
+    %                         end
+    % 
+    %                         if Events.Sacc2Start(thistrial) < Events.Targ2On(thistrial)
+    %                             Events.Sacc2Start(thistrial) = Events.Targ2On(thistrial);
+    %                         end
+    % 
+    %                     elseif ~isempty(a_2)
+    %                         Events.Sacc2Start(thistrial) = tmpInd_2(a_2) + Events.Targ2On(thistrial);
+    %                     else
+    %                         Events.Sacc2Start(thistrial) = Events.Targ2On(thistrial);
+    %                     end
+    % 
+    % 
+    %                     a_2 = vel_2(sac_2:min([length(vel_2),sac_2+50])); %velocity after peak Vel
+    % 
+    %                     if ~isempty(a_2)
+    %                         if find(a_2<20)
+    %                             Events.Sacc2Stop(thistrial) =  Events.Targ2On(thistrial)  + sac_2 + find(a_2<25,1,'first') -5 ;
+    %                         else
+    %                             Events.Sacc2Stop(thistrial) = Events.Targ2On(thistrial)  + sac_2;
+    %                         end
+    %                     end
+    % 
+    %                     ind_saccStart=round((Events.Sacc2Start(thistrial)- Events.Targ2On(thistrial) ));
+    %                     ind_saccStop=round(Events.Sacc2Stop(thistrial)- Events.Targ2On(thistrial) );
+    % 
+    %                     Events.EyeTarg2Location(thistrial,1) = E_2(1,ind_saccStart);
+    %                     Events.EyeTarg2Location(thistrial,2) = E_2(2,ind_saccStart);
+    % 
+    %                     % subplot_ind = subplot_ind+1;
+    %                     % 
+    %                     % if subplot_ind > 100
+    %                     %     figa = figure;
+    %                     %     tiledlayout(10,10,'TileSpacing','compact')
+    %                     %     subplot_ind = 1;
+    %                     % elseif subplot_ind > 1
+    %                     %     nexttile
+    %                     % end
+    %                     % plot(vel_2)
+    %                     % hold on
+    %                     % try
+    %                     %     plot([sac_2,sac_2],ylim)
+    %                     %     plot([Events.Sacc2Start(thistrial),...
+    %                     %         Events.Sacc2Start(thistrial)]-...
+    %                     %         + Events.Targ2On(thistrial),ylim)
+    %                     %     plot([Events.Sacc2Stop(thistrial),...
+    %                     %         Events.Sacc2Stop(thistrial)]-...
+    %                     %         + Events.Targ2On(thistrial),ylim)
+    %                     % end
+    % 
+    %                     %display
+    % 
+    % %                     subplot(2,2,3);
+    % %                    
+    % %                     plot(E_2');
+    % %                     hold on;
+    % %                     
+    % %                     plot(ind_saccStart,E_2(1,ind_saccStart),'rx','MarkerSize',12,'linewidth',2);
+    % %                     hold on;
+    % %                     plot(ind_saccStart,E_2(2,ind_saccStart),'rx','MarkerSize',12,'linewidth',2);
+    % %                     
+    % %                     plot(ind_saccStop,E_2(1,ind_saccStop),'kx','MarkerSize',12,'linewidth',2);
+    % %                     hold on;
+    % %                     plot(ind_saccStop,E_2(2,ind_saccStop),'kx','MarkerSize',12,'linewidth',2);
+    % %                     
+    % %                     subplot(2,2,4)
+    % %                     
+    % %                     plot(vel_2');            hold on;
+    % %                     plot(ind_saccStart,vel_2(1,ind_saccStart),'rx','MarkerSize',12,'linewidth',2);
+    % %                     plot(ind_saccStop,vel_2(1,ind_saccStop),'kx','MarkerSize',12,'linewidth',2);
+    % %                     
+    % %                     pause
+    %                 else
+    % 
+    %                     Events.Sacc2Start(thistrial) = nan;
+    %                     Events.Sacc2Stop(thistrial) = nan;
+    %                     Events.EyeTarg2Location(thistrial,1) = nan;
+    %                     Events.EyeTarg2Location(thistrial,2) = nan;
+    %                 end
+                    end
+            end
+            end
+        end
+        disp(['Saving Events' rec_pref]);
+        save(fileEvents, 'Events'); % Saving Events
+    else
+        continue;
+    end
+end
+% if subplot_ind == 0
+%     close(figa);
+% end
+end

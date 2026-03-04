@@ -1,0 +1,139 @@
+
+%procEye
+
+function procEye(day,rec)
+
+global MONKEYDIR
+
+if ~exist('rec', 'var') || isempty(rec)
+    rec = dayrecs(day);
+end
+recs = parseRecInput(rec);
+nR  = length(recs);
+
+
+recordings_excel_file = fullfile(MONKEYDIR, 'excel', ...
+    'valid_recordings.xlsx');
+
+selection_filters = containers.Map();
+selection_filters('Day') = day;
+all_records = excel_table_to_struct_array(recordings_excel_file);
+
+for iR = 1:nR
+    experiment = loadExperiment(day, recs{iR});
+    day_dir = fullfile(MONKEYDIR, day);
+    rec_dir = fullfile(day_dir, recs{iR});
+    rec_pref = fullfile(rec_dir, sprintf('rec%s', recs{iR}));
+    bag_dir = [rec_pref, '.bag'];
+    notbag_dir = [rec_pref, '.notbag'];
+  
+    %delete existing file 
+    file1=fullfile([rec_pref,'.seye.dat']);
+    file2=fullfile([rec_pref,'.eye.dat']); %data recorded by noise; in hexaRig this is noise
+    file3=fullfile([rec_pref,'.eye.mat']); %v4 convention; not using in v5 now
+    
+    if exist(file1,'file');   delete(file1);       end
+    if exist(file2,'file');   delete(file2);       end
+    if exist(file3,'file');   delete(file3);       end
+    
+    selection_filters('Rec') = recs{iR};
+    record = select_entries_by_field(all_records, selection_filters);
+    
+    if isempty(record)
+        fprintf([ num2str(recs{iR}) '  this recording is not listed in valid_recordings.xlsx\n']);
+        continue;
+    end
+    
+    disp('loading eye data and applying scaling that existed in the task');
+    try 
+        try
+            [eye_mm, quadrant_gains, t_eye_header, eye_mm_from_rec] = load_and_scale_task_controller_gaze_positions(bag_dir);
+        catch
+            [eye_mm, quadrant_gains, t_eye_header, eye_mm_from_rec] = load_and_scale_task_controller_gaze_positions(notbag_dir);
+        end
+    catch e
+        warning('could not load eye data');
+        continue;
+    end
+    
+    %load fiducial and get t_rec
+    load(sprintf('%s.fiducial.mat', rec_pref), 'fiducial');
+    rec_acq = 1; % have this be a search        
+    Fs_rec = experiment.hardware.acquisition(rec_acq).samplingrate;        
+    
+    N_rec = length(fiducial);
+    t_rec = (0:N_rec-1)./Fs_rec;
+  
+    %weights after running timestamp_alignment_distance
+    file_wRos=fullfile([rec_pref, '.w_alignment.mat']);
+    load(file_wRos);
+    
+    if ~isempty(eye_mm)
+        
+        t_eye_rec = w_drift_ros(1) + w_drift_ros(2)*t_eye_header;
+        
+        f = figure(87655);
+        hist(diff(t_eye_rec)*1000, 1000);
+        xlabel('frame period (ms)')
+        ylabel('occurrences');
+        
+        eye_to_screen_distance_mm = 400;
+        deg_per_mm = atand(1/eye_to_screen_distance_mm);
+        eye_deg = deg_per_mm*eye_mm;
+        
+        % for consistency with lab data arrangement, interpolating the times
+        % and saving AS IF the oculomatic data were collected by the
+        % recorder.
+        
+        % also for lab consistency, the eye data is stored in units of DEGREES
+        % of eccentricity.
+        
+        %t_rec_ds = downsample(t_rec, Fs_rec/1000);
+        clear eye_deg_rec_interp
+        %t_rec_ds = t_rec(1:30:end);
+        t_rec_ds = t_rec(1):0.001:t_rec(end);
+        %[~,ind] = unique(t_eye_rec);
+        %eye_deg_rec_interp = interp1(t_eye_rec, eye_deg', t_rec_ds)';
+        eye_deg_rec_interp = interp1(t_eye_rec, eye_deg', t_rec_ds,'pchip')'; % better model
+        %eye_deg_rec_interp = interp1(t_eye_rec, eye_deg', t_rec_ds,'spline')'; % better model
+        Fs_rec_ds = 1000;
+        
+        
+        % filter the eye signal
+%        plot(t_rec_ds, eye_deg_rec_interp')
+%        hold on;
+            
+         %low pass filter the eye signal; 
+         % following lines are taken from procLowPassEye
+         
+         tapers=[0.05 50]; FS=Fs_rec_ds;
+         clear data y yA
+         data=eye_deg_rec_interp;
+         y = mtfilter(data,tapers,FS,0,0);
+         y(1,1:floor(tapers(1)*FS)) = y(1,floor(tapers(1)*FS));
+         y(2,1:floor(tapers(1)*FS)) = y(2,floor(tapers(1)*FS));
+         
+         yA(1,:) = y(1,:)-nanmean(y(1,:))+nanmean(data(1,:)); %legacy
+         yA(2,:) = y(2,:)-nanmean(y(2,:))+nanmean(data(2,:));
+        
+            
+%         [b_lp, a_lp] = butter(3, 50/Fs_rec_ds*2, 'low');
+%         
+%         lp_eye_deg_rec_interp = filternan(@(x)filter(b_lp, a_lp, x), eye_deg_rec_interp');
+%             plot(t_rec_ds, lp_eye_deg_rec_interp);
+%             hold off;
+%         
+%         [i_peaks, i_sacc_starts, i_sacc_stops, gaze_vel] = ...
+%             process_saccades(lp_eye_deg_rec_interp');
+%         [sacc_stack, tstack] = eventTrigMultiSignal(i_peaks/1000, gaze_vel', 1000, -0.1, 0.1);
+        
+
+        disp('writing eye data');
+        eye_fid = fopen([rec_pref, '.lp.seye.dat'], 'w');
+        fwrite(eye_fid, yA, 'float');
+        fclose(eye_fid);
+        
+    end
+end
+end
+
